@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,39 @@ from deepagents.backends.protocol import (
 )
 from deepagents.backends.store import StoreBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
+
+
+@dataclass(init=False)
+class _UnhashableFilesystem(FilesystemBackend):
+    pass
+
+
+@dataclass(init=False, unsafe_hash=True)
+class _EqualFilesystem(FilesystemBackend):
+    pass
+
+
+@pytest.mark.parametrize("backend_cls", [_UnhashableFilesystem, _EqualFilesystem])
+@pytest.mark.parametrize("async_api", [False, True])
+async def test_transfer_batches_use_backend_identity(tmp_path: Path, backend_cls: type[FilesystemBackend], *, async_api: bool) -> None:
+    left, right = tmp_path / "left", tmp_path / "right"
+    left.mkdir()
+    right.mkdir()
+    default = backend_cls(root_dir=str(left), virtual_mode=True)
+    mounted = backend_cls(root_dir=str(right), virtual_mode=True)
+    backend = CompositeBackend(default, {"/mounted/": mounted, "/alias/": mounted})
+    files = [("/mounted/a", b"mounted"), ("/a", b"default"), ("/alias/b", b"second")]
+
+    uploads = await backend.aupload_files(files) if async_api else backend.upload_files(files)
+    assert [(r.path, r.error) for r in uploads] == [(path, None) for path, _ in files]
+    assert (left / "a").read_bytes() == b"default"
+    assert (right / "a").read_bytes() == b"mounted"
+
+    paths = [path for path, _ in files] + ["/alias/a", "/mounted/missing", "/mounted/a"]
+    downloads = await backend.adownload_files(paths) if async_api else backend.download_files(paths)
+    assert [(r.path, r.content) for r in downloads[:3]] == files
+    assert [(r.path, r.content) for r in downloads[3:]] == [("/alias/a", b"mounted"), ("/mounted/missing", None), ("/mounted/a", b"mounted")]
+    assert downloads[4].error == "file_not_found"
 
 
 def test_composite_state_backend_routes_and_search(tmp_path: Path):  # noqa: ARG001  # Pytest fixture

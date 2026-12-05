@@ -5,8 +5,7 @@ you need different storage strategies for different paths (e.g., state for
 temp files, persistent store for memories).
 """
 
-from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import cast
 
 from deepagents.backends.protocol import (
@@ -874,6 +873,17 @@ class CompositeBackend(BackendProtocol):
         )
         raise NotImplementedError(msg)
 
+    def _file_batches(self, paths: Iterable[str]) -> Iterable[tuple[BackendProtocol, list[tuple[int, str]]]]:
+        """Group transfers by backend instance and retain each path's input position."""
+        batches: dict[int, tuple[BackendProtocol, list[tuple[int, str]]]] = {}
+        for index, path in enumerate(paths):
+            backend, stripped_path = self._get_backend_and_key(path)
+            key = id(backend)
+            if key not in batches:
+                batches[key] = (backend, [])
+            batches[key][1].append((index, stripped_path))
+        return batches.values()
+
     def upload_files(self, files: list[tuple[str, bytes]]) -> list[FileUploadResponse]:
         """Upload multiple files, batching by backend for efficiency.
 
@@ -892,24 +902,11 @@ class CompositeBackend(BackendProtocol):
         # Pre-allocate result list
         results: list[FileUploadResponse | None] = [None] * len(files)
 
-        # Group files by backend, tracking original indices
-        backend_batches: dict[BackendProtocol, list[tuple[int, str, bytes]]] = defaultdict(list)
-
-        for idx, (path, content) in enumerate(files):
-            backend, stripped_path = self._get_backend_and_key(path)
-            backend_batches[backend].append((idx, stripped_path, content))
-
-        # Process each backend's batch
-        for backend, batch in backend_batches.items():
-            # Extract data for backend call
-            indices, stripped_paths, contents = zip(*batch, strict=False)
-            batch_files = list(zip(stripped_paths, contents, strict=False))
-
-            # Call backend once with all its files
-            batch_responses = backend.upload_files(batch_files)
+        for backend, batch in self._file_batches(path for path, _ in files):
+            batch_responses = backend.upload_files([(path, files[index][1]) for index, path in batch])
 
             # Place responses at original indices with original paths
-            for i, orig_idx in enumerate(indices):
+            for i, (orig_idx, _) in enumerate(batch):
                 results[orig_idx] = FileUploadResponse(
                     path=files[orig_idx][0],  # Original path
                     error=batch_responses[i].error if i < len(batch_responses) else None,
@@ -922,24 +919,11 @@ class CompositeBackend(BackendProtocol):
         # Pre-allocate result list
         results: list[FileUploadResponse | None] = [None] * len(files)
 
-        # Group files by backend, tracking original indices
-        backend_batches: dict[BackendProtocol, list[tuple[int, str, bytes]]] = defaultdict(list)
-
-        for idx, (path, content) in enumerate(files):
-            backend, stripped_path = self._get_backend_and_key(path)
-            backend_batches[backend].append((idx, stripped_path, content))
-
-        # Process each backend's batch
-        for backend, batch in backend_batches.items():
-            # Extract data for backend call
-            indices, stripped_paths, contents = zip(*batch, strict=False)
-            batch_files = list(zip(stripped_paths, contents, strict=False))
-
-            # Call backend once with all its files
-            batch_responses = await backend.aupload_files(batch_files)
+        for backend, batch in self._file_batches(path for path, _ in files):
+            batch_responses = await backend.aupload_files([(path, files[index][1]) for index, path in batch])
 
             # Place responses at original indices with original paths
-            for i, orig_idx in enumerate(indices):
+            for i, (orig_idx, _) in enumerate(batch):
                 results[orig_idx] = FileUploadResponse(
                     path=files[orig_idx][0],  # Original path
                     error=batch_responses[i].error if i < len(batch_responses) else None,
@@ -965,22 +949,11 @@ class CompositeBackend(BackendProtocol):
         # Pre-allocate result list
         results: list[FileDownloadResponse | None] = [None] * len(paths)
 
-        backend_batches: dict[BackendProtocol, list[tuple[int, str]]] = defaultdict(list)
-
-        for idx, path in enumerate(paths):
-            backend, stripped_path = self._get_backend_and_key(path)
-            backend_batches[backend].append((idx, stripped_path))
-
-        # Process each backend's batch
-        for backend, batch in backend_batches.items():
-            # Extract data for backend call
-            indices, stripped_paths = zip(*batch, strict=False)
-
-            # Call backend once with all its paths
-            batch_responses = backend.download_files(list(stripped_paths))
+        for backend, batch in self._file_batches(paths):
+            batch_responses = backend.download_files([path for _, path in batch])
 
             # Place responses at original indices with original paths
-            for i, orig_idx in enumerate(indices):
+            for i, (orig_idx, _) in enumerate(batch):
                 results[orig_idx] = FileDownloadResponse(
                     path=paths[orig_idx],  # Original path
                     content=batch_responses[i].content if i < len(batch_responses) else None,
@@ -994,22 +967,11 @@ class CompositeBackend(BackendProtocol):
         # Pre-allocate result list
         results: list[FileDownloadResponse | None] = [None] * len(paths)
 
-        backend_batches: dict[BackendProtocol, list[tuple[int, str]]] = defaultdict(list)
-
-        for idx, path in enumerate(paths):
-            backend, stripped_path = self._get_backend_and_key(path)
-            backend_batches[backend].append((idx, stripped_path))
-
-        # Process each backend's batch
-        for backend, batch in backend_batches.items():
-            # Extract data for backend call
-            indices, stripped_paths = zip(*batch, strict=False)
-
-            # Call backend once with all its paths
-            batch_responses = await backend.adownload_files(list(stripped_paths))
+        for backend, batch in self._file_batches(paths):
+            batch_responses = await backend.adownload_files([path for _, path in batch])
 
             # Place responses at original indices with original paths
-            for i, orig_idx in enumerate(indices):
+            for i, (orig_idx, _) in enumerate(batch):
                 results[orig_idx] = FileDownloadResponse(
                     path=paths[orig_idx],  # Original path
                     content=batch_responses[i].content if i < len(batch_responses) else None,
